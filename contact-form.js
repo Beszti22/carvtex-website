@@ -175,8 +175,11 @@
         (pickupAddressVal ? ' — Cím: ' + pickupAddressVal : '');
     }
 
+    var dateInput = document.getElementById('formDate') || form.querySelector('input[name="date"]');
+    var dropoffDateVal = dateInput ? dateInput.value.trim() : '';
+
     var rawMsg = (form.message ? form.message.value : '').trim();
-    var metaPrefix = '[Sílécek: ' + pairsLabel + ' | Szolgáltatás: ' + (serviceSelect ? serviceSelect.value : '') + ' | Szállítás: ' + pickupSummary + ']';
+    var metaPrefix = '[Sílécek: ' + pairsLabel + ' | Szolgáltatás: ' + (serviceSelect ? serviceSelect.value : '') + (dropoffDateVal ? ' | Tervezett leadás: ' + dropoffDateVal : '') + ' | Szállítás: ' + pickupSummary + ']';
     var combinedMessage = rawMsg ? (metaPrefix + '\n\n' + rawMsg) : metaPrefix;
 
     var botcheckVal = (form.botcheck ? form.botcheck.value : '');
@@ -188,6 +191,7 @@
       service: (serviceSelect ? serviceSelect.value : (form.service ? form.service.value : '')),
       pairs: pairsLabel,
       urgency: urgLabel,
+      date: dropoffDateVal,
       pickup: isPickupChecked,
       pickupAddress: pickupAddressVal,
       message: combinedMessage,

@@ -23,7 +23,7 @@ module.exports = async (req, res) => {
   }
   body = body || {};
 
-  const { name, email, phone, service, message, consent, botcheck, pairs, urgency, pickup, pickupAddress } = body;
+  const { name, email, phone, service, message, consent, botcheck, pairs, urgency, date, pickup, pickupAddress } = body;
 
   // Honeypot: real visitors never fill this hidden field. Bots usually do.
   if (botcheck) {
@@ -33,8 +33,8 @@ module.exports = async (req, res) => {
   if (!name || !email || !consent) {
     return res.status(400).json({ ok: false, error: 'missing_fields' });
   }
-  const emailPattern = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;
-  if (!emailPattern.test(String(email))) {
+  const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  if (!emailPattern.test(String(email).trim())) {
     return res.status(400).json({ ok: false, error: 'invalid_email' });
   }
 
@@ -53,7 +53,8 @@ module.exports = async (req, res) => {
   const safeService = escapeHtml(service || 'Nincs megadva (Állapotfelmérés)');
   const safeMessage = escapeHtml(message || '(Nincs megadott megjegyzés)');
   const safePairs = escapeHtml(pairs || '1 pár');
-  const safeUrgency = escapeHtml(urgency || 'Normál (24–48 órán belül)');
+  const rawUrgency = (!urgency || urgency === 'normal') ? 'Normál (24–48 órán belül)' : urgency;
+  const safeUrgency = escapeHtml(date ? date : rawUrgency);
   const isPickup = Boolean(pickup);
   const safeAddress = escapeHtml(pickupAddress || '-');
 
@@ -61,10 +62,12 @@ module.exports = async (req, res) => {
 
   // Volume discount note calculation
   let discountBadge = '';
-  if (safePairs.includes('2')) {
-    discountBadge = '<span style="display:inline-block;background:#e0f2fe;color:#0369a1;padding:2px 8px;border-radius:4px;font-size:12px;font-weight:700;margin-left:8px;">🎿 PÁROS KEDVEZMÉNY (-10%)</span>';
+  if (safePairs.includes('5+')) {
+    discountBadge = '<span style="display:inline-block;background:#fef3c7;color:#b45309;padding:2px 8px;border-radius:4px;font-size:12px;font-weight:700;margin-left:8px;">🎿 CSOPORTOS KEDVEZMÉNY (-20%)</span>';
   } else if (safePairs.includes('3') || safePairs.includes('+')) {
     discountBadge = '<span style="display:inline-block;background:#fef3c7;color:#b45309;padding:2px 8px;border-radius:4px;font-size:12px;font-weight:700;margin-left:8px;">🎿 CSALÁDI CSOMAG (-15%)</span>';
+  } else if (safePairs.includes('2')) {
+    discountBadge = '<span style="display:inline-block;background:#e0f2fe;color:#0369a1;padding:2px 8px;border-radius:4px;font-size:12px;font-weight:700;margin-left:8px;">🎿 PÁROS KEDVEZMÉNY (-10%)</span>';
   }
 
   const pickupBadge = isPickup
@@ -164,7 +167,7 @@ module.exports = async (req, res) => {
               <!-- Customer Message Box -->
               <div style="background:#f8fafc;border-left:4px solid #1E9BE0;padding:14px 16px;border-radius:0 8px 8px 0;margin-bottom:24px;">
                 <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#64748b;margin-bottom:6px;letter-spacing:0.5px;">Üzenet / Megjegyzés:</div>
-                <div style="font-size:14px;color:#334155;line-height:1.5;">${safeMessage.replace(/\\n/g, '<br>')}</div>
+                <div style="font-size:14px;color:#334155;line-height:1.5;">${safeMessage.replace(/\n/g, '<br>')}</div>
               </div>
 
               <div style="background:#f1f5f9;border-radius:8px;padding:16px;text-align:center;">
@@ -186,7 +189,7 @@ module.exports = async (req, res) => {
       body: JSON.stringify({
         from: fromAddress,
         to: [toAddress],
-        reply_to: email,
+        reply_to: String(email).trim(),
         subject: `[CarvteX Foglalás] ${safeName} — ${safeService} (${safePairs})`,
         html: adminNotificationHtml,
       }),
@@ -289,23 +292,30 @@ module.exports = async (req, res) => {
       </html>
     `;
 
-    // Fire-and-forget customer confirmation (don't block success if client mail provider rejects)
-    fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from: fromAddress,
-        to: [email],
-        reply_to: toAddress,
-        subject: 'Időpontfoglalási igényed megérkezett — CarvteX Síszerviz',
-        html: customerConfirmationHtml,
-      }),
-    }).catch(err => {
+    // Send customer confirmation (awaited so Vercel doesn't kill the function early,
+    // but errors are caught so a client mail rejection won't fail the inquiry).
+    try {
+      const customerResponse = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: fromAddress,
+          to: [String(email).trim()],
+          reply_to: toAddress,
+          subject: 'Időpontfoglalási igényed megérkezett — CarvteX Síszerviz',
+          html: customerConfirmationHtml,
+        }),
+      });
+      if (!customerResponse.ok) {
+        const custErr = await customerResponse.text();
+        console.warn('Customer confirmation email failed:', customerResponse.status, custErr);
+      }
+    } catch (err) {
       console.warn('Customer confirmation email failed silently:', err);
-    });
+    }
 
     return res.status(200).json({ ok: true });
   } catch (err) {
