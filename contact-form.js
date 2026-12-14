@@ -143,7 +143,7 @@
 
     if (status) {
       status.textContent = '';
-      status.classList.remove('is-error', 'is-success');
+      status.classList.remove('is-sending', 'is-error', 'is-success', 'error', 'success');
     }
     if (submitBtn) {
       submitBtn.disabled = true;
@@ -160,6 +160,7 @@
 
     if (status) {
       status.textContent = msgSending;
+      status.classList.add('is-sending');
     }
 
     var activePairsBtn = form.querySelector('.form-pill[data-pill-group="pairs"][aria-pressed="true"]');
@@ -209,6 +210,7 @@
       });
     }).then(function(result){
       if (submitBtn) submitBtn.disabled = false;
+      if (status) status.classList.remove('is-sending');
       if (result.ok){
         if (status) {
           status.textContent = msgSuccess;
@@ -235,6 +237,7 @@
     }).catch(function(){
       if (submitBtn) submitBtn.disabled = false;
       if (status) {
+        status.classList.remove('is-sending');
         status.textContent = msgError;
         status.classList.add('is-error');
       }
