@@ -62,6 +62,23 @@ function checkRateLimit(map, key, maxHits, now) {
   return false;
 }
 
+async function verifyTurnstile(token, ip, secretKey) {
+  if (!token) return { success: false, codes: ['missing-input-response'] };
+  const params = new URLSearchParams();
+  params.append('secret', secretKey);
+  params.append('response', String(token));
+  if (ip && ip !== 'unknown') {
+    params.append('remoteip', ip);
+  }
+  const resp = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: params.toString()
+  });
+  const data = await resp.json().catch(() => ({}));
+  return { success: Boolean(data.success), codes: data['error-codes'] || [] };
+}
+
 function detectSpamContent({ name, message, pickupAddress }) {
   const nameStr = String(name || '').trim();
   const msgStr = String(message || '').trim();
@@ -74,10 +91,10 @@ function detectSpamContent({ name, message, pickupAddress }) {
   if (/(https?:\/\/|www\.|\.(com|net|org|ru|xyz|top|click|info|biz|io|me|ly)\b)/i.test(nameStr)) {
     return 'url_in_name';
   }
-  if (/(<a\s+href|\[url=|\[link=|<script|<iframe)/i.test(msgStr + ' ' + addrStr)) {
+  if (/(<a\s+href|\[url=|\[link=|<script|<iframe|>\s*https?:\/\/|https?:\/\/[^\s]+\s*<<)/i.test(msgStr + ' ' + addrStr)) {
     return 'markup_link';
   }
-  const blockedDomains = /(bit\.ly|tinyurl\.com|t\.me\/|wa\.me\/|rb\.gy|cutt\.ly|shorturl\.at|goo\.gl|ow\.ly|is\.gd|telegra\.ph|linktr\.ee|t\.co\/|\.[a-z0-9-]+\.(ru|xyz|top|icu|click|loan|gq|tk|ml|cf|pw)\b)/i;
+  const blockedDomains = /(share\.google|forms\.gle|docs\.google\.com\/forms|sites\.google\.com|bit\.ly|tinyurl\.com|tiny\.cc|t\.me\/|wa\.me\/|rb\.gy|cutt\.ly|shorturl\.at|short\.io|rebrand\.ly|goo\.gl|goo\.su|ow\.ly|is\.gd|v\.gd|u\.to|clck\.ru|surl\.li|lnkd\.in|qrco\.de|snip\.ly|bl\.ink|buff\.ly|telegra\.ph|linktr\.ee|t\.co\/|\.[a-z0-9-]+\.(ru|xyz|top|icu|click|loan|gq|tk|ml|cf|pw)\b)/i;
   if (blockedDomains.test(combinedLower)) {
     return 'blocked_domain_or_shortener';
   }
@@ -99,7 +116,8 @@ function detectSpamContent({ name, message, pickupAddress }) {
     /\b(viagra|cialis|porn|xxx|escort|adult\s+dating|onlyfans)\b/i,
     /\b(make\s+money\s+online|passive\s+income|free\s+money|loan\s+offer|quick\s+cash)\b/i,
     /\b(whatsapp\s+me|contact\s+me\s+on\s+telegram|dm\s+me\s+on)\b/i,
-    /\b(click\s+here\s+to\s+claim|unsubscribe\s+here|opt[\s-]out)\b/i
+    /\b(click\s+here\s+to\s+claim|unsubscribe\s+here|opt[\s-]out)\b/i,
+    /\b(reveal\s+a\s+special|new\s+benefit\s+with\s+you\s+in\s+mind|uncover\s+more|claim\s+your\s+(reward|prize|bonus|gift)|selected\s+for\s+you|exclusive\s+reward)\b/i
   ];
   for (const re of spamKeywords) {
     if (re.test(combinedLower)) return 'spam_keyword';
@@ -123,8 +141,15 @@ function escapeHtml(str) {
 }
 
 module.exports = async (req, res) => {
+  if (req.method === 'GET') {
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    return res.status(200).json({
+      turnstileSiteKey: (process.env.TURNSTILE_SITE_KEY || '').trim()
+    });
+  }
+
   if (req.method !== 'POST') {
-    res.setHeader('Allow', 'POST');
+    res.setHeader('Allow', 'GET, POST');
     return res.status(405).json({ ok: false, error: 'method_not_allowed' });
   }
 
@@ -146,7 +171,7 @@ module.exports = async (req, res) => {
   }
   body = body || {};
 
-  const { name, email, phone, service, message, consent, website, botcheck, pairs, urgency, date, pickup, pickupAddress, _ts, _tk, _hi } = body;
+  const { name, email, phone, service, message, consent, website, botcheck, pairs, urgency, date, pickup, pickupAddress, _ts, _tk, _hi, cfTurnstileToken } = body;
 
   // Layer 2: Honeypot check (realistic `website` + legacy `botcheck`)
   if (website || botcheck) {
@@ -161,6 +186,21 @@ module.exports = async (req, res) => {
   const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   if (!emailPattern.test(cleanEmail)) {
     return res.status(400).json({ ok: false, error: 'invalid_email' });
+  }
+
+  // Layer 0 / Cloudflare Turnstile verification (active automatically when TURNSTILE_SECRET_KEY is set)
+  const turnstileSecret = (process.env.TURNSTILE_SECRET_KEY || '').trim();
+  if (turnstileSecret) {
+    try {
+      const check = await verifyTurnstile(cfTurnstileToken, ip, turnstileSecret);
+      if (!check.success) {
+        console.warn('[SPAM BLOCKED] turnstile_failed:', { ip, email: cleanEmail, codes: check.codes });
+        return res.status(403).json({ ok: false, error: 'turnstile_failed' });
+      }
+    } catch (tsErr) {
+      console.error('Turnstile verification error:', tsErr);
+      return res.status(502).json({ ok: false, error: 'turnstile_error' });
+    }
   }
 
   // Layer 3: Time-trap + JS token + interaction check

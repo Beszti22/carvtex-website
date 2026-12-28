@@ -4,6 +4,44 @@
 
   var formLoadedAt = Date.now();
   var hasInteracted = false;
+  var turnstileContainer = document.getElementById('turnstile-widget');
+  var turnstileEnabled = false;
+  var turnstileWidgetId = null;
+  var turnstileToken = '';
+
+  if (turnstileContainer) {
+    fetch('/api/contact', { method: 'GET' })
+      .then(function (r) { return r.ok ? r.json() : {}; })
+      .then(function (cfg) {
+        var siteKey = cfg && cfg.turnstileSiteKey ? String(cfg.turnstileSiteKey).trim() : '';
+        if (!siteKey) return;
+        turnstileEnabled = true;
+
+        function renderWidget() {
+          if (!window.turnstile || turnstileWidgetId !== null) return;
+          turnstileWidgetId = window.turnstile.render(turnstileContainer, {
+            sitekey: siteKey,
+            theme: 'light',
+            appearance: 'interaction-only',
+            callback: function (token) { turnstileToken = token || ''; },
+            'expired-callback': function () { turnstileToken = ''; },
+            'error-callback': function () { turnstileToken = ''; }
+          });
+        }
+
+        if (window.turnstile) {
+          renderWidget();
+        } else {
+          window.__onCarvtexTurnstileLoad = renderWidget;
+          var s = document.createElement('script');
+          s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=__onCarvtexTurnstileLoad';
+          s.async = true;
+          s.defer = true;
+          document.head.appendChild(s);
+        }
+      })
+      .catch(function () {});
+  }
   function markInteracted() { hasInteracted = true; }
   form.addEventListener('focusin', markInteracted, { once: true });
   form.addEventListener('pointerdown', markInteracted, { once: true });
@@ -158,6 +196,21 @@
     e.preventDefault();
     if(!form.checkValidity()){ form.reportValidity(); return; }
 
+    var currentTurnstileToken = turnstileToken;
+    if (turnstileEnabled && !currentTurnstileToken && window.turnstile && turnstileWidgetId !== null) {
+      try { currentTurnstileToken = window.turnstile.getResponse(turnstileWidgetId) || ''; } catch (err) {}
+    }
+    if (turnstileEnabled && !currentTurnstileToken) {
+      if (status) {
+        var isEnCheck = (document.documentElement.lang === 'en');
+        status.textContent = isEnCheck
+          ? 'Security check is still running. Please wait a moment and try again.'
+          : 'A biztonsági ellenőrzés még folyamatban van. Kérjük, várj egy pillanatot és próbáld újra!';
+        status.classList.add('is-error');
+      }
+      return;
+    }
+
     if (status) {
       status.textContent = '';
       status.classList.remove('is-sending', 'is-error', 'is-success', 'error', 'success');
@@ -219,7 +272,8 @@
       website: websiteVal,
       _ts: formLoadedAt,
       _tk: computeToken(formLoadedAt, emailVal),
-      _hi: hasInteracted ? 1 : 0
+      _hi: hasInteracted ? 1 : 0,
+      cfTurnstileToken: currentTurnstileToken
     };
 
     fetch('/api/contact', {
@@ -240,6 +294,10 @@
         }
         form.reset();
         formLoadedAt = Date.now();
+        if (window.turnstile && turnstileWidgetId !== null) {
+          turnstileToken = '';
+          window.turnstile.reset(turnstileWidgetId);
+        }
         selectPill('pairs', '1');
         selectPill('urgency', 'normal');
         if (pickupBox) pickupBox.classList.remove('is-active');
@@ -250,6 +308,17 @@
         if (pairNotice) {
           pairNotice.style.display = 'none';
           pairNotice.innerHTML = '';
+        }
+      } else if (result.status === 403 && result.json && result.json.error === 'turnstile_failed') {
+        if (status) {
+          status.textContent = isEn
+            ? 'Security verification failed. Please try again.'
+            : 'A biztonsági ellenőrzés sikertelen. Kérjük, próbáld újra!';
+          status.classList.add('is-error');
+        }
+        if (window.turnstile && turnstileWidgetId !== null) {
+          turnstileToken = '';
+          window.turnstile.reset(turnstileWidgetId);
         }
       } else if (result.status === 429) {
         if (status) {
