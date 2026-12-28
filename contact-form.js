@@ -2,6 +2,23 @@
   var form = document.getElementById('contactForm');
   if(!form) return;
 
+  var formLoadedAt = Date.now();
+  var hasInteracted = false;
+  function markInteracted() { hasInteracted = true; }
+  form.addEventListener('focusin', markInteracted, { once: true });
+  form.addEventListener('pointerdown', markInteracted, { once: true });
+  form.addEventListener('keydown', markInteracted, { once: true });
+
+  function computeToken(ts, email) {
+    var raw = String(ts) + '|ctx26|' + String(email || '').trim().toLowerCase();
+    var h = 2166136261;
+    for (var i = 0; i < raw.length; i++) {
+      h ^= raw.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(36);
+  }
+
   var selectedPairs = '1';
   var selectedUrgency = 'normal';
   var pillBtns = Array.prototype.slice.call(form.querySelectorAll('.form-pill'));
@@ -183,11 +200,13 @@
     var metaPrefix = '[Sílécek: ' + pairsLabel + ' | Szolgáltatás: ' + (serviceSelect ? serviceSelect.value : '') + (dropoffDateVal ? ' | Tervezett leadás: ' + dropoffDateVal : '') + ' | Szállítás: ' + pickupSummary + ']';
     var combinedMessage = rawMsg ? (metaPrefix + '\n\n' + rawMsg) : metaPrefix;
 
-    var botcheckVal = (form.botcheck ? form.botcheck.value : '');
+    var websiteInput = form.querySelector('[name="website"]');
+    var websiteVal = websiteInput ? websiteInput.value : '';
+    var emailVal = (form.email ? form.email.value : '').trim();
 
     var payload = {
       name: (form.name ? form.name.value : ''),
-      email: (form.email ? form.email.value : ''),
+      email: emailVal,
       phone: (form.phone ? form.phone.value : ''),
       service: (serviceSelect ? serviceSelect.value : (form.service ? form.service.value : '')),
       pairs: pairsLabel,
@@ -197,7 +216,10 @@
       pickupAddress: pickupAddressVal,
       message: combinedMessage,
       consent: (form.consent ? form.consent.checked : false),
-      botcheck: botcheckVal
+      website: websiteVal,
+      _ts: formLoadedAt,
+      _tk: computeToken(formLoadedAt, emailVal),
+      _hi: hasInteracted ? 1 : 0
     };
 
     fetch('/api/contact', {
@@ -206,7 +228,7 @@
       body: JSON.stringify(payload)
     }).then(function(res){
       return res.json().catch(function(){ return {}; }).then(function(json){
-        return { ok: res.ok && json.ok, json: json };
+        return { ok: res.ok && json.ok, status: res.status, json: json };
       });
     }).then(function(result){
       if (submitBtn) submitBtn.disabled = false;
@@ -217,6 +239,7 @@
           status.classList.add('is-success');
         }
         form.reset();
+        formLoadedAt = Date.now();
         selectPill('pairs', '1');
         selectPill('urgency', 'normal');
         if (pickupBox) pickupBox.classList.remove('is-active');
@@ -227,6 +250,13 @@
         if (pairNotice) {
           pairNotice.style.display = 'none';
           pairNotice.innerHTML = '';
+        }
+      } else if (result.status === 429) {
+        if (status) {
+          status.textContent = isEn
+            ? 'Too many requests. Please wait a few minutes and try again.'
+            : 'Túl sok próbálkozás rövid időn belül. Kérjük, várj pár percet, majd próbáld újra!';
+          status.classList.add('is-error');
         }
       } else {
         if (status) {
